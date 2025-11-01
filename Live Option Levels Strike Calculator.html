@@ -1,0 +1,368 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Live Option Levels — ATM Strike Calculator</title>
+  <style>
+    :root{
+      --bg:#070707; --card:#111; --muted:#cfcfcf; --accent:#00ffb7;
+      --panel:#1b1b1b; --danger:#ff6161; --good:#7ef2a0;
+    }
+    body{font-family:Inter,system-ui,Segoe UI,Roboto,Arial; margin:0; padding:20px; background:linear-gradient(180deg,#050505, #0a0a0a); color:#e6e6e6}
+    .wrap{max-width:860px;margin:0 auto;display:grid;grid-template-columns:1fr 420px;gap:18px}
+    h1{margin:6px 0 14px;color:var(--accent);font-size:20px}
+    .card{background:var(--card);padding:14px;border-radius:10px;box-shadow:0 6px 30px rgba(0,0,0,0.6)}
+    label{display:block;font-size:13px;color:var(--muted); margin-top:10px}
+    select,input[type="number"],input[type="text"]{width:100%;padding:8px;border-radius:8px;border:none;background:#121212;color:#fff}
+    .row{display:flex;gap:8px}
+    .small{font-size:13px;color:var(--muted)}
+    button{background:var(--accent);border:none;color:#001;padding:10px;border-radius:8px;cursor:pointer;font-weight:600}
+    button.ghost{background:transparent;border:1px solid #222;color:var(--muted)}
+    table{width:100%;border-collapse:collapse;margin-top:12px}
+    th,td{padding:8px;border-bottom:1px solid #222;text-align:center}
+    th{font-size:13px;background:#0d0d0d}
+    .info{font-size:13px;color:var(--muted);margin-top:8px}
+    .small-muted{font-size:12px;color:#9a9a9a}
+    .highlight{color:var(--accent);font-weight:700}
+    .danger{color:var(--danger)}
+  </style>
+</head>
+<body>
+  <div style="max-width:1100px;margin:0 auto">
+    <h1>Live Option Levels — ATM Strike Calculator</h1>
+    <div class="wrap">
+      <!-- LEFT: Controls -->
+      <div class="card">
+        <label>Asset</label>
+        <select id="asset">
+          <option value="NIFTY">NIFTY</option>
+          <option value="BANKNIFTY">BANKNIFTY</option>
+          <option value="SENSEX">SENSEX</option>
+          <option value="BTCUSD">BTCUSD</option>
+          <option value="ETHUSD">ETHUSD</option>
+        </select>
+
+        <div class="row" style="margin-top:8px">
+          <div style="flex:1">
+            <label>Option Type</label>
+            <select id="optType"><option>PE</option><option>CE</option></select>
+          </div>
+          <div style="width:140px">
+            <label>Auto-refresh (s)</label>
+            <input id="refreshSec" type="number" value="15" />
+          </div>
+        </div>
+
+        <div style="display:flex;gap:8px;margin-top:10px;align-items:end">
+          <div style="flex:1">
+            <label><input id="autoStrike" type="checkbox" checked/> Auto-detect ATM strike</label>
+          </div>
+          <div style="width:170px">
+            <label>Manual strike (override)</label>
+            <input id="manualStrike" type="number" placeholder="e.g. 24800"/>
+          </div>
+        </div>
+
+        <label style="margin-top:12px">Reference High (enter or fetch)</label>
+        <input id="refHigh" type="number" placeholder="High of reference period" step="0.01"/>
+
+        <label>Reference Low</label>
+        <input id="refLow" type="number" placeholder="Low of reference period" step="0.01"/>
+
+        <div class="row" style="margin-top:8px">
+          <button id="fetchRangeBtn" class="ghost">Fetch latest price (spot)</button>
+          <button id="calcBtn">Fetch Live & Calculate</button>
+        </div>
+
+        <label style="margin-top:12px">Retracement % (Entry below low)</label>
+        <input id="retrace" type="number" value="62.5" step="0.1"/>
+
+        <label>SL offset % (below entry)</label>
+        <input id="slOffset" type="number" value="8" step="0.1"/>
+
+        <label>Target multipliers (comma-separated)</label>
+        <input id="multipliers" type="text" value="0.5,1,1.5,1.62" />
+
+        <div class="info" id="expiryInfo"></div>
+        <div class="small-muted" style="margin-top:8px">
+          Notes: Indices fetched via Yahoo Finance (quote endpoint). Crypto prices via CoinGecko. 
+          If you see a CORS/network error for indices, run from a simple local server or ask me to host the page.
+        </div>
+      </div>
+
+      <!-- RIGHT: Output -->
+      <div class="card" id="outCard">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <div>
+            <div class="small-muted">Live spot</div>
+            <div id="liveSpot" style="font-size:20px">—</div>
+            <div id="atmStrike" class="small-muted">ATM strike: —</div>
+          </div>
+          <div style="text-align:right">
+            <div class="small-muted">Symbol</div>
+            <div id="symbolStr" class="highlight">—</div>
+            <div id="lastUpdated" class="small-muted">—</div>
+          </div>
+        </div>
+
+        <div id="levelsArea" style="margin-top:12px">
+          <table id="levelsTable">
+            <thead><tr><th>Level</th><th>Value</th></tr></thead>
+            <tbody id="levelsBody">
+              <tr><td colspan="2" class="small-muted">Press “Fetch Live & Calculate”</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+/*
+  Live Option Levels App
+  - Uses Yahoo Finance quote endpoint for indices
+  - Uses CoinGecko for BTC/ETH
+  - Auto ATM strike rounding intervals:
+      NIFTY  = 50
+      BANKNIFTY = 100
+      SENSEX = 100
+      BTCUSD = 500
+      ETHUSD = 50
+  - Weekly expiry:
+      NIFTY -> Tuesday
+      BANKNIFTY -> Thursday
+      SENSEX -> Thursday
+*/
+
+// ---------- Config / helpers ----------
+const yahooMap = {
+  "NIFTY": "%5ENSEI",       // ^NSEI
+  "BANKNIFTY":"%5ENSEBANK", // ^NSEBANK (some endpoints vary); fallback to ^NSEBANK
+  "SENSEX":"%5EBSESN"       // ^BSESN
+};
+// Note: we use encoded symbols for Yahoo query. These mappings work but may change by region.
+// If a symbol doesn't return, you can edit these mappings (or use a proxy/API).
+const coinGeckoMap = { "BTCUSD": "bitcoin", "ETHUSD":"ethereum" };
+
+function roundNearest(val, step) {
+  return Math.round(val / step) * step;
+}
+
+function nextWeeklyExpiry(asset) {
+  // dayofweek: 0=Sun..6=Sat (JS)
+  // NIFTY -> Tues (2), BANKNIFTY -> Thu (4), SENSEX -> Thu (4)
+  const today = new Date();
+  const dow = today.getDay();
+  let target = 2; // Tue
+  if (asset === "NIFTY") target = 2;
+  else if (asset === "BANKNIFTY") target = 4;
+  else if (asset === "SENSEX") target = 4;
+  else return null;
+  let daysUntil = (target - dow + 7) % 7;
+  if (daysUntil === 0) daysUntil = 0; // same-day expiry allowed
+  const expiry = new Date(today.getFullYear(), today.getMonth(), today.getDate() + daysUntil);
+  const month = expiry.toLocaleString('en-US', {month:'short'}).toUpperCase();
+  const yearShort = String(expiry.getFullYear()).slice(-2);
+  return { date: expiry, label: month + yearShort };
+}
+
+async function fetchIndexQuoteYahoo(encodedSymbol) {
+  // Use query1.finance.yahoo.com/v7/finance/quote?symbols=...
+  // encodedSymbol should be something like %5ENSEI (encoded ^NSEI)
+  const url = `https://query1.finance.yahoo.com/v7/finance/quote?symbols=${encodedSymbol}`;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error('Yahoo fetch failed: ' + res.status);
+  const j = await res.json();
+  const q = j && j.quoteResponse && j.quoteResponse.result && j.quoteResponse.result[0];
+  if (!q) throw new Error('No quote result');
+  return { price: q.regularMarketPrice, change: q.regularMarketChange, raw: q };
+}
+
+async function fetchCoinGeckoPrice(coinId) {
+  const url = `https://api.coingecko.com/api/v3/simple/price?ids=${coinId}&vs_currencies=usd`;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error('CoinGecko fetch failed');
+  const j = await res.json();
+  return j && j[coinId] && j[coinId].usd ? j[coinId].usd : null;
+}
+
+// ---------- UI elements ----------
+const assetEl = document.getElementById('asset');
+const optTypeEl = document.getElementById('optType');
+const autoStrikeEl = document.getElementById('autoStrike');
+const manualStrikeEl = document.getElementById('manualStrike');
+const refHighEl = document.getElementById('refHigh');
+const refLowEl = document.getElementById('refLow');
+const fetchRangeBtn = document.getElementById('fetchRangeBtn');
+const calcBtn = document.getElementById('calcBtn');
+const retraceEl = document.getElementById('retrace');
+const slOffsetEl = document.getElementById('slOffset');
+const multipliersEl = document.getElementById('multipliers');
+const liveSpotEl = document.getElementById('liveSpot');
+const atmStrikeEl = document.getElementById('atmStrike');
+const symbolStrEl = document.getElementById('symbolStr');
+const lastUpdatedEl = document.getElementById('lastUpdated');
+const levelsBody = document.getElementById('levelsBody');
+const expiryInfo = document.getElementById('expiryInfo');
+const refreshSecEl = document.getElementById('refreshSec');
+
+// ---------- State ----------
+let lastSpot = null;
+let refreshTimer = null;
+
+// ---------- Business logic ----------
+function getStrikeInterval(asset) {
+  if (asset === 'NIFTY') return 50;
+  if (asset === 'BANKNIFTY') return 100;
+  if (asset === 'SENSEX') return 100;
+  if (asset === 'BTCUSD') return 500;
+  if (asset === 'ETHUSD') return 50;
+  return 1;
+}
+
+function buildOptionSymbol(asset, expiryLabel, strike, optType) {
+  // Build a readable symbol string (not necessarily exact exchange ticker)
+  // We'll use format: NSE:ASSET + expiry + strike + optType
+  if (asset === 'BTCUSD' || asset === 'ETHUSD') return asset;
+  return `NSE:${asset}${expiryLabel}${strike}${optType}`;
+}
+
+async function fetchLiveSpot(asset) {
+  if (asset === 'BTCUSD' || asset === 'ETHUSD') {
+    const coinId = coinGeckoMap[asset];
+    const price = await fetchCoinGeckoPrice(coinId);
+    if (!price) throw new Error('No price from CoinGecko');
+    return { price: price, source: 'CoinGecko' };
+  } else {
+    // Yahoo encoded map
+    const enc = yahooMap[asset];
+    if (!enc) throw new Error('No mapping for asset to Yahoo symbol; update mapping');
+    const q = await fetchIndexQuoteYahoo(enc);
+    return { price: q.price, raw: q.raw, source: 'Yahoo' };
+  }
+}
+
+function computeLevels(high, low, retracePct, slOffsetPct, multipliersArr) {
+  const R = high - low;
+  const entry = low - retracePct * R;
+  const sl = entry - slOffsetPct * R;
+  const targets = multipliersArr.map(m => entry + m * R);
+  return { R, entry, sl, targets };
+}
+
+function renderLevelsTable(asset, symbolStr, strike, expiryLabel, spot, computed) {
+  const { R, entry, sl, targets } = computed;
+  const rows = [];
+  rows.push(`<tr><td>Asset</td><td>${asset}</td></tr>`);
+  rows.push(`<tr><td>Symbol</td><td>${symbolStr}</td></tr>`);
+  rows.push(`<tr><td>Expiry</td><td>${expiryLabel||'—'}</td></tr>`);
+  rows.push(`<tr><td>Spot</td><td>${spot===null?'—':spot.toFixed(2)}</td></tr>`);
+  rows.push(`<tr><td>ATM Strike</td><td>${strike}</td></tr>`);
+  rows.push(`<tr><td>High</td><td>${parseFloat(refHighEl.value).toFixed(2)}</td></tr>`);
+  rows.push(`<tr><td>Low</td><td>${parseFloat(refLowEl.value).toFixed(2)}</td></tr>`);
+  rows.push(`<tr><td>Range (R)</td><td>${R.toFixed(2)}</td></tr>`);
+  rows.push(`<tr><td class="highlight">Entry</td><td class="highlight">${entry.toFixed(2)}</td></tr>`);
+  rows.push(`<tr><td class="danger">Stop Loss</td><td class="danger">${sl.toFixed(2)}</td></tr>`);
+  targets.forEach((t,i) => rows.push(`<tr><td>Target ${i+1}</td><td>${t.toFixed(2)}</td></tr>`));
+  levelsBody.innerHTML = rows.join('');
+}
+
+function showInfo(symbolStr, spot, source) {
+  symbolStrEl.textContent = symbolStr;
+  lastUpdatedEl.textContent = `Updated: ${new Date().toLocaleTimeString()} (${source})`;
+  liveSpotEl.textContent = spot===null? '—' : spot.toFixed(2);
+}
+
+// ---------- Actions ----------
+async function performFetchAndCalc() {
+  const asset = assetEl.value;
+  const multipliersArr = multipliersEl.value.split(',').map(x => parseFloat(x)).filter(x => !isNaN(x));
+  const retracePct = parseFloat(retraceEl.value)/100;
+  const slOffsetPct = parseFloat(slOffsetEl.value)/100;
+  const autoStrike = autoStrikeEl.checked;
+  const manualStrike = manualStrikeEl.value ? parseInt(manualStrikeEl.value) : null;
+  const refreshSec = parseInt(refreshSecEl.value) || 15;
+
+  // Validate high/low
+  const h = parseFloat(refHighEl.value);
+  const l = parseFloat(refLowEl.value);
+  if (isNaN(h) || isNaN(l) || h <= l) {
+    levelsBody.innerHTML = `<tr><td colspan="2" class="small-muted">Please enter valid reference High & Low (High > Low).</td></tr>`;
+    return;
+  }
+
+  try {
+    const spotResp = await fetchLiveSpot(asset);
+    lastSpot = spotResp.price;
+    // choose strike
+    let chosenStrike;
+    if (!autoStrike && manualStrike) {
+      chosenStrike = manualStrike;
+    } else {
+      const step = getStrikeInterval(asset);
+      chosenStrike = roundNearest(lastSpot, step);
+    }
+
+    const expiryObj = nextWeeklyExpiry(asset);
+    const expiryLabel = expiryObj ? expiryObj.label : '—';
+    const symbolStr = buildOptionSymbol(asset, expiryLabel, chosenStrike, optTypeEl.value);
+
+    atmStrikeEl.textContent = `ATM strike: ${chosenStrike}`;
+    expiryInfo.textContent = asset.match(/NIFTY|BANKNIFTY|SENSEX/) ? `Auto expiry: ${expiryLabel}` : 'Crypto – no expiry';
+    showInfo(symbolStr, lastSpot, spotResp.source);
+
+    const computed = computeLevels(h, l, retracePct, slOffsetPct, multipliersArr);
+    renderLevelsTable(asset, symbolStr, chosenStrike, expiryLabel, lastSpot, computed);
+  } catch(err) {
+    levelsBody.innerHTML = `<tr><td colspan="2" class="small-muted">Error fetching live spot: ${err.message}</td></tr>`;
+    liveSpotEl.textContent = '—';
+    lastUpdatedEl.textContent = '';
+    console.error(err);
+  }
+}
+
+async function fetchSpotOnly() {
+  const asset = assetEl.value;
+  try {
+    const s = await fetchLiveSpot(asset);
+    lastSpot = s.price;
+    liveSpotEl.textContent = lastSpot===null? '—' : lastSpot.toFixed(2);
+    atmStrikeEl.textContent = autoStrikeEl.checked ? `ATM strike: ${roundNearest(lastSpot, getStrikeInterval(asset))}` : 'ATM strike: —';
+    lastUpdatedEl.textContent = `Updated: ${new Date().toLocaleTimeString()} (${s.source})`;
+  } catch(err) {
+    levelsBody.innerHTML = `<tr><td colspan="2" class="small-muted">Error fetching live spot: ${err.message}</td></tr>`;
+    console.error(err);
+  }
+}
+
+// ---------- Events ----------
+calcBtn.addEventListener('click', async () => {
+  await performFetchAndCalc();
+  // reset refresh interval
+  const sec = parseInt(refreshSecEl.value) || 15;
+  if (refreshTimer) clearInterval(refreshTimer);
+  refreshTimer = setInterval(async () => {
+    await performFetchAndCalc();
+  }, Math.max(5, sec) * 1000);
+});
+
+fetchRangeBtn.addEventListener('click', async () => {
+  // fetch current spot only (helpful to fill High/Low manually)
+  await fetchSpotOnly();
+});
+
+assetEl.addEventListener('change', () => {
+  // update expiry info
+  const x = nextWeeklyExpiry(assetEl.value);
+  expiryInfo.textContent = x ? `Auto expiry: ${x.label}` : 'Crypto – no expiry';
+});
+
+// initialize UI
+document.addEventListener('DOMContentLoaded', () => {
+  const x = nextWeeklyExpiry(assetEl.value);
+  expiryInfo.textContent = x ? `Auto expiry: ${x.label}` : 'Crypto – no expiry';
+});
+</script>
+</body>
+</html>
